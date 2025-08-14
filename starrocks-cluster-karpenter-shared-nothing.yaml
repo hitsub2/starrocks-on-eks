@@ -1,0 +1,130 @@
+# StarRocks Shared-Nothing Deployment with Karpenter Auto-scaling
+# Based on deploy_a_starrocks_cluster_with_persistent_storage.yaml
+# Optimized for Karpenter Graviton compute node pools with persistent storage
+#
+# This deployment creates a shared-nothing architecture where:
+# - FE nodes handle metadata and query coordination
+# - BE nodes handle data storage and processing
+# - All components use persistent storage and are scheduled by Karpenter
+
+apiVersion: starrocks.com/v1
+kind: StarRocksCluster
+metadata:
+  name: starrocks-karpenter-shared-nothing
+  namespace: starrocks
+spec:
+  # StarRocks FE (Frontend) Configuration
+  # Handles metadata management and query coordination
+  starRocksFeSpec:
+    image: public.ecr.aws/dong-registry/starrocks:fe-ubuntu-3.5-latest
+    replicas: 3  # HA setup for metadata consensus
+    limits:
+      cpu: 16
+      memory: 64Gi
+    requests:
+      cpu: 8
+      memory: 32Gi
+    
+    # Persistent storage volumes for FE
+    storageVolumes:
+    - name: fe-meta
+      storageClassName: gp3  # Use GP3 for better performance in China regions
+      storageSize: 50Gi      # Larger metadata storage for production
+      mountPath: /opt/starrocks/fe/meta
+    - name: fe-log
+      storageClassName: gp3
+      storageSize: 10Gi      # Dedicated log storage
+      mountPath: /opt/starrocks/fe/log
+    
+    # Schedule FE on Karpenter Graviton compute nodes
+    nodeSelector:
+      provisioner: graviton-compute
+
+  # StarRocks BE (Backend) Configuration
+  # Handles data storage and processing, scheduled on Karpenter nodes
+  starRocksBeSpec:
+    image: public.ecr.aws/dong-registry/starrocks:be-ubuntu-3.5-latest
+    replicas: 6  # More BE nodes for better data distribution
+    limits:
+      cpu: 32 
+      memory: 94Gi
+    requests:
+      cpu: 32
+      memory: 94Gi
+    
+    # Persistent storage volumes for BE
+    storageVolumes:
+    - name: be-data
+      storageClassName: gp3
+      storageSize: 500Gi     # Large storage for data
+      mountPath: /opt/starrocks/be/storage
+    - name: be-log
+      storageClassName: gp3
+      storageSize: 10Gi      # Dedicated log storage
+      mountPath: /opt/starrocks/be/log
+    
+    # Schedule BE on Karpenter Graviton compute nodes
+    nodeSelector:
+      provisioner: graviton-compute
+
+---
+# External Service for FE (Frontend) Access
+apiVersion: v1
+kind: Service
+metadata:
+  name: starrocks-fe-external
+  namespace: starrocks
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
+    service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
+    service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
+spec:
+  type: LoadBalancer
+  sessionAffinity: ClientIP
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: 3600
+  ports:
+    - name: query-port
+      port: 9030
+      targetPort: 9030
+      protocol: TCP
+    - name: http-port
+      port: 8030
+      targetPort: 8030
+      protocol: TCP
+    - name: rpc-port
+      port: 9020
+      targetPort: 9020
+      protocol: TCP
+  selector:
+    app.kubernetes.io/component: fe
+    app.kubernetes.io/instance: starrocks-karpenter-shared-nothing
+
+---
+# Pod Disruption Budget for FE nodes
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: starrocks-fe-pdb
+  namespace: starrocks
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: fe
+      app.kubernetes.io/instance: starrocks-karpenter-shared-nothing
+
+---
+# Pod Disruption Budget for BE nodes
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: starrocks-be-pdb
+  namespace: starrocks
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: be
+      app.kubernetes.io/instance: starrocks-karpenter-shared-nothing

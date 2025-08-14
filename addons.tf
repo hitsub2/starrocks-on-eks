@@ -102,6 +102,7 @@ module "eks_data_addons" {
             values: ["2"]
         limits:
           cpu: 1000
+          memory: 2000
         disruption:
           consolidationPolicy: WhenEmpty
           consolidateAfter: 30s

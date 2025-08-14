@@ -1,0 +1,81 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tpch-data-generator
+  namespace: starrocks
+  labels:
+    app: tpch-data-gen
+spec:
+  template:
+    metadata:
+      labels:
+        app: tpch-data-gen
+    spec:
+      #serviceAccountName: tpch-s3-service-account
+      containers:
+      - name: data-generator
+        image: public.ecr.aws/amazonlinux/amazonlinux:2
+        command: ["/bin/bash"]
+        args: 
+        - "-c"
+        - |
+          set -e
+          echo "Installing required packages..."
+          yum install -y wget unzip
+          
+          echo "Downloading tpch-poc tool package..."
+          cd /data
+          # Clean up everything in /data directory to ensure fresh start
+          rm -rf *
+          wget https://starrocks-public.oss-cn-zhangjiakou.aliyuncs.com/tpch-poc-1.0.zip
+          
+          echo "Extracting tpch-poc package..."
+          unzip tpch-poc-1.0.zip
+          cd tpch-poc-1.0
+          
+          echo "Checking directory structure..."
+          ls -la
+          ls -la bin/gen_data/ || echo "gen_data directory not found"
+          ls -la ../common_info.sh || echo "common_info.sh not found in parent"
+          ls -la common_info.sh || echo "common_info.sh not found in current"
+          pwd
+          
+          echo "Starting TPC-H data generation with scale factor 1000..."
+          # Fix the path issue - common_info.sh is in bin/ directory, not parent
+          # Create a symlink to fix the path reference
+          ln -sf bin/common_info.sh common_info.sh
+          
+          # Modify gen-tpch.sh to add -f flag to dbgen calls to force overwrite
+          sed -i 's/dbgen -s/dbgen -f -s/g' bin/gen_data/gen-tpch.sh
+          
+          # Verify the modification worked
+          echo "Modified dbgen calls:"
+          grep "dbgen -f" bin/gen_data/gen-tpch.sh
+          
+          # Make sure we're in the right directory and use bash explicitly
+          chmod +x bin/gen_data/gen-tpch.sh
+          bash bin/gen_data/gen-tpch.sh 1000 data_1000
+          
+          echo "TPC-H data generation completed!"
+          echo "Generated data is available in: /data/tpch-poc-1.0/data_1000"
+          ls -la data_1000/
+          
+          echo "Job completed successfully!"
+        resources:
+          requests:
+            cpu: "4"
+            memory: "8Gi"
+          limits:
+            cpu: "8"
+            memory: "16Gi"
+        volumeMounts:
+        - name: data-storage
+          mountPath: /data
+      volumes:
+      - name: data-storage
+        persistentVolumeClaim:
+          claimName: tpch-data-1tb-pvc
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: amd64
+  backoffLimit: 3

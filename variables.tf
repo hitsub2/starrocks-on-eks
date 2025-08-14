@@ -1,20 +1,20 @@
 variable "name" {
   description = "Name of the VPC and EKS Cluster"
   type        = string
-  default     = "starrocks-eks-karpenter"
+  default     = "starrocks-on-eks-karpenter"
 }
 
 variable "region" {
   description = "Region"
-  default     = "cn-north-1"
+  default     = "cn-northwest-1"
   type        = string
 }
 
-variable "aws_profile" {
-  description = "AWS profile to use for authentication"
-  type        = string
-  default     = "beijing"
-}
+#variable "aws_profile" {
+#  description = "AWS profile to use for authentication"
+#  type        = string
+#  default     = "beijing"
+#}
 
 variable "eks_cluster_version" {
   description = "EKS Cluster version"
@@ -134,7 +134,7 @@ variable "clickhouse_metrics_exporter_image" {
 variable "enable_zookeeper" {
   description = "Enable ZooKeeper deployment for ClickHouse"
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "zookeeper_namespace" {
