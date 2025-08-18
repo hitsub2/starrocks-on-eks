@@ -1,0 +1,714 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tpch-benchmark
+  labels:
+    name: tpch-benchmark
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tpch-queries
+  namespace: tpch-benchmark
+data:
+  query1.sql: |
+    SELECT
+        l_returnflag,
+        l_linestatus,
+        sum(l_quantity) AS sum_qty,
+        sum(l_extendedprice) AS sum_base_price,
+        sum(l_extendedprice * (1 - l_discount)) AS sum_disc_price,
+        sum(l_extendedprice * (1 - l_discount) * (1 + l_tax)) AS sum_charge,
+        avg(l_quantity) AS avg_qty,
+        avg(l_extendedprice) AS avg_price,
+        avg(l_discount) AS avg_disc,
+        count(*) AS count_order
+    FROM tpch.lineitem_cluster
+    WHERE l_shipdate <= '1998-09-02'
+    GROUP BY l_returnflag, l_linestatus
+    ORDER BY l_returnflag, l_linestatus;
+
+  query2.sql: |
+    WITH MinSupplyCost AS (
+        SELECT
+            ps_partkey,
+            MIN(ps_supplycost) AS min_supplycost
+        FROM
+            tpch.partsupp_cluster ps
+        JOIN
+            tpch.supplier_cluster s ON ps.ps_suppkey = s.s_suppkey
+        JOIN
+            tpch.nation_cluster n ON s.s_nationkey = n.n_nationkey
+        JOIN
+            tpch.region_cluster r ON n.n_regionkey = r.r_regionkey
+        WHERE
+            r.r_name = 'EUROPE'
+        GROUP BY
+            ps_partkey
+        SETTINGS distributed_product_mode = 'allow'
+    )
+    SELECT
+        s.s_acctbal,
+        s.s_name,
+        n.n_name,
+        p.p_partkey,
+        p.p_mfgr,
+        s.s_address,
+        s.s_phone,
+        s.s_comment
+    FROM
+        tpch.part_cluster p
+    JOIN
+        tpch.partsupp_cluster ps ON p.p_partkey = ps.ps_partkey
+    JOIN
+        tpch.supplier_cluster s ON s.s_suppkey = ps.ps_suppkey
+    JOIN
+        tpch.nation_cluster n ON s.s_nationkey = n.n_nationkey
+    JOIN
+        tpch.region_cluster r ON n.n_regionkey = r.r_regionkey
+    JOIN
+        MinSupplyCost msc ON ps.ps_partkey = msc.ps_partkey AND ps.ps_supplycost = msc.min_supplycost
+    WHERE
+        p.p_size = 15
+        AND p.p_type LIKE '%BRASS'
+        AND r.r_name = 'EUROPE'
+    ORDER BY
+        s.s_acctbal DESC,
+        n.n_name,
+        s.s_name,
+        p.p_partkey
+    SETTINGS distributed_product_mode = 'allow';
+
+  query6.sql: |
+    SELECT
+        sum(l_extendedprice * l_discount) AS revenue
+    FROM tpch.lineitem_cluster
+    WHERE
+        l_shipdate >= '1994-01-01'
+        AND l_shipdate < '1995-01-01'
+        AND l_discount BETWEEN 0.05 AND 0.07
+        AND l_quantity < 24;
+
+  query11.sql: |
+    SELECT
+        ps_partkey,
+        sum(ps_supplycost * ps_availqty) AS value
+    FROM tpch.partsupp_cluster, tpch.supplier_cluster, tpch.nation_cluster
+    WHERE
+        ps_suppkey = s_suppkey
+        AND s_nationkey = n_nationkey
+        AND n_name = 'GERMANY'
+    GROUP BY
+        ps_partkey
+    HAVING
+        sum(ps_supplycost * ps_availqty) > (
+            SELECT sum(ps_supplycost * ps_availqty) * 0.0001
+            FROM tpch.partsupp_cluster, tpch.supplier_cluster, tpch.nation_cluster
+            WHERE ps_suppkey = s_suppkey
+            AND s_nationkey = n_nationkey
+            AND n_name = 'GERMANY'
+        )
+    ORDER BY
+        value DESC
+    SETTINGS distributed_product_mode = 'allow';
+
+  query12.sql: |
+    SELECT
+        l_shipmode,
+        sum(CASE WHEN o_orderpriority = '1-URGENT' OR o_orderpriority = '2-HIGH' THEN 1 ELSE 0 END) AS high_line_count,
+        sum(CASE WHEN o_orderpriority != '1-URGENT' AND o_orderpriority != '2-HIGH' THEN 1 ELSE 0 END) AS low_line_count
+    FROM tpch.orders_cluster, tpch.lineitem_cluster
+    WHERE
+        o_orderkey = l_orderkey
+        AND l_shipmode IN ('MAIL', 'SHIP')
+        AND l_commitdate < l_receiptdate
+        AND l_shipdate < l_commitdate
+        AND l_receiptdate >= '1994-01-01'
+        AND l_receiptdate < '1995-01-01'
+    GROUP BY
+        l_shipmode
+    ORDER BY
+        l_shipmode
+    SETTINGS distributed_product_mode = 'allow';
+
+  query14.sql: |
+    SELECT
+        100.00 * sum(CASE WHEN p_type LIKE 'PROMO%' THEN l_extendedprice * (1 - l_discount) ELSE 0 END) / sum(l_extendedprice * (1 - l_discount)) AS promo_revenue
+    FROM tpch.lineitem_cluster, tpch.part_cluster
+    WHERE
+        l_partkey = p_partkey
+        AND l_shipdate >= '1995-09-01'
+        AND l_shipdate < '1995-10-01'
+    SETTINGS distributed_product_mode = 'allow';
+
+  query15.sql: |
+    WITH revenue AS (
+        SELECT
+            l_suppkey AS supplier_no,
+            sum(l_extendedprice * (1 - l_discount)) AS total_revenue
+        FROM tpch.lineitem_cluster
+        WHERE
+            l_shipdate >= '1996-01-01'
+            AND l_shipdate < '1996-04-01'
+        GROUP BY
+            l_suppkey
+    )
+    SELECT
+        s_suppkey,
+        s_name,
+        s_address,
+        s_phone,
+        total_revenue
+    FROM tpch.supplier_cluster, revenue
+    WHERE
+        s_suppkey = supplier_no
+        AND total_revenue = (SELECT max(total_revenue) FROM revenue)
+    ORDER BY
+        s_suppkey
+    SETTINGS distributed_product_mode = 'allow';
+
+  query16.sql: |
+    SELECT
+        p_brand,
+        p_type,
+        p_size,
+        count(DISTINCT ps_suppkey) AS supplier_cnt
+    FROM tpch.partsupp_cluster, tpch.part_cluster
+    WHERE
+        p_partkey = ps_partkey
+        AND p_brand != 'Brand#45'
+        AND p_type NOT LIKE 'MEDIUM POLISHED%'
+        AND p_size IN (49, 14, 23, 45, 19, 3, 36, 9)
+        AND ps_suppkey NOT IN (
+            SELECT s_suppkey
+            FROM tpch.supplier_cluster
+            WHERE s_comment LIKE '%Customer%Complaints%'
+        )
+    GROUP BY
+        p_brand,
+        p_type,
+        p_size
+    ORDER BY
+        supplier_cnt DESC,
+        p_brand,
+        p_type,
+        p_size
+    SETTINGS distributed_product_mode = 'allow';
+
+  query17.sql: |
+    WITH AvgQuantity AS (
+        SELECT
+            l_partkey,
+            AVG(l_quantity) * 0.2 AS avg_quantity
+        FROM
+            tpch.lineitem_cluster
+        GROUP BY
+            l_partkey
+    )
+    SELECT
+        SUM(l.l_extendedprice) / 7.0 AS avg_yearly
+    FROM
+        tpch.lineitem_cluster l
+    JOIN
+        tpch.part_cluster p ON p.p_partkey = l.l_partkey
+    JOIN
+        AvgQuantity aq ON l.l_partkey = aq.l_partkey
+    WHERE
+        p.p_brand = 'Brand#23'
+        AND p.p_container = 'MED BOX'
+        AND l.l_quantity < aq.avg_quantity
+    SETTINGS distributed_product_mode = 'allow';
+
+  query3.sql: |
+    SELECT
+        l_orderkey,
+        sum(l_extendedprice * (1 - l_discount)) AS revenue,
+        o_orderdate,
+        o_shippriority
+    FROM tpch.customer_cluster, tpch.orders_cluster, tpch.lineitem_cluster
+    WHERE
+        c_mktsegment = 'BUILDING'
+        AND c_custkey = o_custkey
+        AND l_orderkey = o_orderkey
+        AND o_orderdate < '1995-03-15'
+        AND l_shipdate > '1995-03-15'
+    GROUP BY
+        l_orderkey,
+        o_orderdate,
+        o_shippriority
+    ORDER BY
+        revenue DESC,
+        o_orderdate
+    LIMIT 10
+    SETTINGS distributed_product_mode = 'allow';
+
+  query4.sql: |
+    WITH ValidLineItems AS (
+        SELECT
+            l_orderkey
+        FROM
+            tpch.lineitem_cluster
+        WHERE
+            l_commitdate < l_receiptdate
+        GROUP BY
+            l_orderkey
+    )
+    SELECT
+        o.o_orderpriority,
+        COUNT(*) AS order_count
+    FROM
+        tpch.orders_cluster o
+    JOIN
+        ValidLineItems vli ON o.o_orderkey = vli.l_orderkey
+    WHERE
+        o.o_orderdate >= DATE '1993-07-01'
+        AND o.o_orderdate < DATE '1993-07-01' + INTERVAL '3' MONTH
+    GROUP BY
+        o.o_orderpriority
+    ORDER BY
+        o.o_orderpriority
+    SETTINGS distributed_product_mode = 'allow';
+
+  query5.sql: |
+    SELECT
+        n_name,
+        sum(l_extendedprice * (1 - l_discount)) AS revenue
+    FROM tpch.customer_cluster, tpch.orders_cluster, tpch.lineitem_cluster, tpch.supplier_cluster, tpch.nation_cluster, tpch.region_cluster
+    WHERE
+        c_custkey = o_custkey
+        AND l_orderkey = o_orderkey
+        AND l_suppkey = s_suppkey
+        AND c_nationkey = s_nationkey
+        AND s_nationkey = n_nationkey
+        AND n_regionkey = r_regionkey
+        AND r_name = 'ASIA'
+        AND o_orderdate >= '1994-01-01'
+        AND o_orderdate < '1995-01-01'
+    GROUP BY
+        n_name
+    ORDER BY
+        revenue DESC
+    SETTINGS distributed_product_mode = 'allow';
+
+  query7.sql: |
+    SELECT
+        supp_nation,
+        cust_nation,
+        l_year,
+        sum(volume) AS revenue
+    FROM (
+        SELECT
+            n1.n_name AS supp_nation,
+            n2.n_name AS cust_nation,
+            extract(year from l_shipdate) AS l_year,
+            l_extendedprice * (1 - l_discount) AS volume
+        FROM tpch.supplier_cluster, tpch.lineitem_cluster, tpch.orders_cluster, tpch.customer_cluster, tpch.nation_cluster n1, tpch.nation_cluster n2
+        WHERE
+            s_suppkey = l_suppkey
+            AND o_orderkey = l_orderkey
+            AND c_custkey = o_custkey
+            AND s_nationkey = n1.n_nationkey
+            AND c_nationkey = n2.n_nationkey
+            AND ((n1.n_name = 'FRANCE' AND n2.n_name = 'GERMANY') OR (n1.n_name = 'GERMANY' AND n2.n_name = 'FRANCE'))
+            AND l_shipdate BETWEEN '1995-01-01' AND '1996-12-31'
+    ) AS shipping
+    GROUP BY
+        supp_nation,
+        cust_nation,
+        l_year
+    ORDER BY
+        supp_nation,
+        cust_nation,
+        l_year
+    SETTINGS distributed_product_mode = 'allow';
+
+  query8.sql: |
+    SELECT
+        o_year,
+        sum(CASE WHEN nation = 'BRAZIL' THEN volume ELSE 0 END) / sum(volume) AS mkt_share
+    FROM (
+        SELECT
+            extract(year from o_orderdate) AS o_year,
+            l_extendedprice * (1 - l_discount) AS volume,
+            n2.n_name AS nation
+        FROM tpch.part_cluster, tpch.supplier_cluster, tpch.lineitem_cluster, tpch.orders_cluster, tpch.customer_cluster, tpch.nation_cluster n1, tpch.nation_cluster n2, tpch.region_cluster
+        WHERE
+            p_partkey = l_partkey
+            AND s_suppkey = l_suppkey
+            AND l_orderkey = o_orderkey
+            AND o_custkey = c_custkey
+            AND c_nationkey = n1.n_nationkey
+            AND n1.n_regionkey = r_regionkey
+            AND r_name = 'AMERICA'
+            AND s_nationkey = n2.n_nationkey
+            AND o_orderdate BETWEEN '1995-01-01' AND '1996-12-31'
+            AND p_type = 'ECONOMY ANODIZED STEEL'
+    ) AS all_nations
+    GROUP BY
+        o_year
+    ORDER BY
+        o_year
+    SETTINGS distributed_product_mode = 'allow';
+
+  query9.sql: |
+    SELECT
+        nation,
+        o_year,
+        sum(amount) AS sum_profit
+    FROM (
+        SELECT
+            n_name AS nation,
+            extract(year from o_orderdate) AS o_year,
+            l_extendedprice * (1 - l_discount) - ps_supplycost * l_quantity AS amount
+        FROM tpch.part_cluster, tpch.supplier_cluster, tpch.lineitem_cluster, tpch.partsupp_cluster, tpch.orders_cluster, tpch.nation_cluster
+        WHERE
+            s_suppkey = l_suppkey
+            AND ps_suppkey = l_suppkey
+            AND ps_partkey = l_partkey
+            AND p_partkey = l_partkey
+            AND o_orderkey = l_orderkey
+            AND s_nationkey = n_nationkey
+            AND p_name LIKE '%green%'
+    ) AS profit
+    GROUP BY
+        nation,
+        o_year
+    ORDER BY
+        nation,
+        o_year DESC
+    SETTINGS distributed_product_mode = 'allow';
+
+  query10.sql: |
+    SELECT
+        c_custkey,
+        c_name,
+        sum(l_extendedprice * (1 - l_discount)) AS revenue,
+        c_acctbal,
+        n_name,
+        c_address,
+        c_phone,
+        c_comment
+    FROM tpch.customer_cluster, tpch.orders_cluster, tpch.lineitem_cluster, tpch.nation_cluster
+    WHERE
+        c_custkey = o_custkey
+        AND l_orderkey = o_orderkey
+        AND o_orderdate >= '1993-10-01'
+        AND o_orderdate < '1994-01-01'
+        AND l_returnflag = 'R'
+        AND c_nationkey = n_nationkey
+    GROUP BY
+        c_custkey,
+        c_name,
+        c_acctbal,
+        c_phone,
+        n_name,
+        c_address,
+        c_comment
+    ORDER BY
+        revenue DESC
+    LIMIT 20
+    SETTINGS distributed_product_mode = 'allow';
+
+  query13.sql: |
+    SELECT
+        c_count,
+        count(*) AS custdist
+    FROM (
+        SELECT
+            c_custkey,
+            count(o_orderkey) AS c_count
+        FROM tpch.customer_cluster
+        LEFT OUTER JOIN tpch.orders_cluster ON c_custkey = o_custkey AND o_comment NOT LIKE '%special%requests%'
+        GROUP BY
+            c_custkey
+    ) AS c_orders
+    GROUP BY
+        c_count
+    ORDER BY
+        custdist DESC,
+        c_count DESC
+    SETTINGS distributed_product_mode = 'allow';
+
+  query18.sql: |
+    SELECT
+        c_name,
+        c_custkey,
+        o_orderkey,
+        o_orderdate,
+        o_totalprice,
+        sum(l_quantity)
+    FROM tpch.customer_cluster, tpch.orders_cluster, tpch.lineitem_cluster
+    WHERE
+        o_orderkey IN (
+            SELECT l_orderkey
+            FROM tpch.lineitem_cluster
+            GROUP BY l_orderkey
+            HAVING sum(l_quantity) > 300
+        )
+        AND c_custkey = o_custkey
+        AND o_orderkey = l_orderkey
+    GROUP BY
+        c_name,
+        c_custkey,
+        o_orderkey,
+        o_orderdate,
+        o_totalprice
+    ORDER BY
+        o_totalprice DESC,
+        o_orderdate
+    LIMIT 100
+    SETTINGS distributed_product_mode = 'allow';
+
+  query19.sql: |
+    SELECT
+        sum(l_extendedprice* (1 - l_discount)) AS revenue
+    FROM tpch.lineitem_cluster, tpch.part_cluster
+    WHERE
+        (p_partkey = l_partkey AND p_brand = 'Brand#12' AND p_container IN ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') AND l_quantity >= 1 AND l_quantity <= 1 + 10 AND p_size BETWEEN 1 AND 5 AND l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON')
+        OR (p_partkey = l_partkey AND p_brand = 'Brand#23' AND p_container IN ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') AND l_quantity >= 10 AND l_quantity <= 10 + 10 AND p_size BETWEEN 1 AND 10 AND l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON')
+        OR (p_partkey = l_partkey AND p_brand = 'Brand#34' AND p_container IN ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') AND l_quantity >= 20 AND l_quantity <= 20 + 10 AND p_size BETWEEN 1 AND 15 AND l_shipmode IN ('AIR', 'AIR REG') AND l_shipinstruct = 'DELIVER IN PERSON')
+    SETTINGS distributed_product_mode = 'allow';
+
+  query20.sql: |
+    WITH ForestParts AS (
+        SELECT p_partkey
+        FROM tpch.part_cluster
+        WHERE p_name LIKE 'forest%'
+    ),
+    LineitemSums AS (
+        SELECT
+            l_partkey,
+            l_suppkey,
+            0.5 * sum(l_quantity) AS half_sum_qty
+        FROM tpch.lineitem_cluster
+        WHERE
+            l_shipdate >= '1994-01-01'
+            AND l_shipdate < '1995-01-01'
+        GROUP BY
+            l_partkey,
+            l_suppkey
+    ),
+    ValidSuppliers AS (
+        SELECT DISTINCT ps.ps_suppkey
+        FROM tpch.partsupp_cluster ps
+        JOIN ForestParts fp ON ps.ps_partkey = fp.p_partkey
+        JOIN LineitemSums ls ON ps.ps_partkey = ls.l_partkey AND ps.ps_suppkey = ls.l_suppkey
+        WHERE ps.ps_availqty > ls.half_sum_qty
+    )
+    SELECT
+        s.s_name,
+        s.s_address
+    FROM tpch.supplier_cluster s
+    JOIN tpch.nation_cluster n ON s.s_nationkey = n.n_nationkey
+    JOIN ValidSuppliers vs ON s.s_suppkey = vs.ps_suppkey
+    WHERE n.n_name = 'CANADA'
+    ORDER BY s.s_name
+    SETTINGS distributed_product_mode = 'allow';
+
+  query21.sql: |
+    WITH L1 AS (
+        SELECT l_suppkey, l_orderkey
+        FROM tpch.lineitem_cluster
+        WHERE l_receiptdate > l_commitdate
+    ),
+    L2 AS (
+        SELECT l_orderkey, count(DISTINCT l_suppkey) AS supplier_count
+        FROM tpch.lineitem_cluster
+        GROUP BY l_orderkey
+        HAVING count(DISTINCT l_suppkey) > 1
+    ),
+    L3 AS (
+        SELECT l_orderkey, count(DISTINCT l_suppkey) AS late_supplier_count
+        FROM tpch.lineitem_cluster
+        WHERE l_receiptdate > l_commitdate
+        GROUP BY l_orderkey
+    )
+    SELECT
+        s.s_name,
+        count(*) AS numwait
+    FROM tpch.supplier_cluster s
+    JOIN tpch.nation_cluster n ON s.s_nationkey = n.n_nationkey
+    JOIN L1 ON s.s_suppkey = L1.l_suppkey
+    JOIN tpch.orders_cluster o ON L1.l_orderkey = o.o_orderkey
+    JOIN L2 ON L1.l_orderkey = L2.l_orderkey
+    LEFT JOIN L3 ON L1.l_orderkey = L3.l_orderkey
+    WHERE
+        o.o_orderstatus = 'F'
+        AND n.n_name = 'SAUDI ARABIA'
+        AND (L3.late_supplier_count IS NULL OR L3.late_supplier_count = 1)
+    GROUP BY
+        s.s_name
+    ORDER BY
+        numwait DESC,
+        s.s_name
+    LIMIT 100
+    SETTINGS distributed_product_mode = 'allow';
+
+  query22.sql: |
+    WITH AvgBalance AS (
+        SELECT avg(c_acctbal) AS avg_acctbal
+        FROM tpch.customer_cluster
+        WHERE c_acctbal > 0.00
+        AND substring(c_phone, 1, 2) IN ('13', '31', '23', '29', '30', '18', '17')
+    ),
+    CustomersWithOrders AS (
+        SELECT DISTINCT o_custkey
+        FROM tpch.orders_cluster
+    ),
+    EligibleCustomers AS (
+        SELECT
+            substring(c_phone, 1, 2) AS cntrycode,
+            c_acctbal
+        FROM tpch.customer_cluster c, AvgBalance ab
+        WHERE substring(c.c_phone, 1, 2) IN ('13', '31', '23', '29', '30', '18', '17')
+        AND c.c_acctbal > ab.avg_acctbal
+        AND c.c_custkey NOT IN (SELECT o_custkey FROM CustomersWithOrders)
+    )
+    SELECT
+        cntrycode,
+        count(*) AS numcust,
+        sum(c_acctbal) AS totacctbal
+    FROM EligibleCustomers
+    GROUP BY cntrycode
+    ORDER BY cntrycode
+    SETTINGS distributed_product_mode = 'allow';
+
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: clickhouse-tpch-benchmark
+  namespace: tpch-benchmark
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      containers:
+      - name: clickhouse-benchmark
+        image: public.ecr.aws/amazonlinux/amazonlinux:2
+        command: ["/bin/bash"]
+        args:
+        - -c
+        - |
+          set -e
+          
+          echo "Installing ClickHouse client on Amazon Linux 2..."
+          
+          # Update system
+          yum update -y
+          
+          # Install required packages
+          yum install -y curl wget bc
+          
+          # Install ClickHouse client
+          curl -O 'https://builds.clickhouse.com/master/amd64/clickhouse' && chmod a+x ./clickhouse
+          
+          # Move to PATH
+          mv clickhouse /usr/local/bin/
+          
+          # Verify installation
+          clickhouse --version
+          
+          # ClickHouse connection details
+          CLICKHOUSE_HOST="clickhouse-clickhouse-karpenter-cluster.clickhouse.svc.cluster.local"
+          CLICKHOUSE_PORT="9000"
+          CLICKHOUSE_USER="benchmark"
+          CLICKHOUSE_PASSWORD="benchmark123"
+          
+          echo "Starting TPC-H ClickHouse Benchmark..."
+          echo "Connecting to: $CLICKHOUSE_HOST:$CLICKHOUSE_PORT"
+          
+          # Test connection
+          echo "Testing connection..."
+          clickhouse client --host=$CLICKHOUSE_HOST --port=$CLICKHOUSE_PORT --user=$CLICKHOUSE_USER --password=$CLICKHOUSE_PASSWORD --query="SELECT 'Connection successful'"
+          
+          # Function to run query with timing
+          run_query() {
+            local query_name=$1
+            local query_file=$2
+            echo "Running $query_name..."
+            start_time=$(date +%s.%N)
+            
+            if clickhouse client --host=$CLICKHOUSE_HOST --port=$CLICKHOUSE_PORT --user=$CLICKHOUSE_USER --password=$CLICKHOUSE_PASSWORD --multiquery < $query_file; then
+              end_time=$(date +%s.%N)
+              duration=$(echo "$end_time - $start_time" | bc -l)
+              echo "✓ $query_name completed: ${duration}s"
+              echo "$query_name,$duration,SUCCESS" >> /tmp/results.csv
+            else
+              end_time=$(date +%s.%N)
+              duration=$(echo "$end_time - $start_time" | bc -l)
+              echo "✗ $query_name failed: ${duration}s"
+              echo "$query_name,$duration,FAILED" >> /tmp/results.csv
+            fi
+          }
+          
+          # Initialize results file
+          echo "Query,Duration(s),Status" > /tmp/results.csv
+          
+          # Run successful queries only (based on previous results)
+          echo "Running TPC-H queries that previously succeeded..."
+          
+          # Run all 22 TPC-H queries
+          run_query "Query1" "/queries/query1.sql"
+          run_query "Query2" "/queries/query2.sql"
+          run_query "Query3" "/queries/query3.sql"
+          run_query "Query4" "/queries/query4.sql"
+          run_query "Query5" "/queries/query5.sql"
+          run_query "Query6" "/queries/query6.sql"
+          run_query "Query7" "/queries/query7.sql"
+          run_query "Query8" "/queries/query8.sql"
+          run_query "Query9" "/queries/query9.sql"
+          run_query "Query10" "/queries/query10.sql"
+          run_query "Query11" "/queries/query11.sql"
+          run_query "Query12" "/queries/query12.sql"
+          run_query "Query13" "/queries/query13.sql"
+          run_query "Query14" "/queries/query14.sql"
+          run_query "Query15" "/queries/query15.sql"
+          run_query "Query16" "/queries/query16.sql"
+          run_query "Query17" "/queries/query17.sql"
+          run_query "Query18" "/queries/query18.sql"
+          run_query "Query19" "/queries/query19.sql"
+          run_query "Query20" "/queries/query20.sql"
+          run_query "Query21" "/queries/query21.sql"
+          run_query "Query22" "/queries/query22.sql"
+          
+          echo ""
+          echo "=========================================="
+          echo "TPC-H ClickHouse Benchmark Results"
+          echo "=========================================="
+          cat /tmp/results.csv
+          echo "=========================================="
+          
+          # Calculate summary
+          total_queries=$(tail -n +2 /tmp/results.csv | wc -l)
+          successful_queries=$(tail -n +2 /tmp/results.csv | grep SUCCESS | wc -l)
+          failed_queries=$(tail -n +2 /tmp/results.csv | grep FAILED | wc -l)
+          
+          echo "Summary:"
+          echo "Total queries: $total_queries"
+          echo "Successful: $successful_queries"
+          echo "Failed: $failed_queries"
+          echo "Success rate: $(echo "scale=1; $successful_queries * 100 / $total_queries" | bc -l)%"
+          
+          # Keep container running for log inspection
+          echo "Benchmark completed. Container will remain running for 10 minutes for log inspection..."
+          sleep 600
+          
+        volumeMounts:
+        - name: queries
+          mountPath: /queries
+          readOnly: true
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+      volumes:
+      - name: queries
+        configMap:
+          name: tpch-queries
